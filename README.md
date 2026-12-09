@@ -35,4 +35,23 @@ go test -race ./raft          # run tests with the race detector
 go run ./cmd/node -id 0       # start node 0 (run ids 1 and 2 in other terminals)
 ```
 
-Reference: the extended Raft paper, especially Figure 2.
+## References
+
+**Primary:** Diego Ongaro and John Ousterhout,
+[In Search of an Understandable Consensus Algorithm (Extended Version)](https://raft.github.io/raft.pdf),
+USENIX ATC 2014 ([conference page](https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro)).
+This implementation follows this paper, with Figure 2 as the specification.
+
+**Secondary:** Diego Ongaro,
+[Consensus: Bridging Theory and Practice](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf),
+PhD dissertation, Stanford University, 2014.
+Used only where the paper is brief, mainly client interaction (stage 5).
+
+| Stage | Paper section |
+|---|---|
+| Node state and RPCs | §5.1, Figure 2 |
+| 1. Leader election | §5.2, §5.4.1 |
+| 2. Log replication | §5.3, §5.4.2 |
+| 3. Persistence | Figure 2 ("Persistent state") |
+| 4. Snapshots | §7 |
+| 5. Key-value store | §8, dissertation ch. 6 |
