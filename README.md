@@ -35,6 +35,9 @@ go test -race ./raft          # run tests with the race detector
 go run ./cmd/node -id 0       # start node 0 (run ids 1 and 2 in other terminals)
 ```
 
+Set `RAFT_DEBUG=1` to print debug logs with each node's ID, term and role
+(PowerShell: `$env:RAFT_DEBUG=1; go test -v ./raft`).
+
 ## References
 
 **Primary:** Diego Ongaro and John Ousterhout,

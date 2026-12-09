@@ -142,6 +142,9 @@ func (rf *Raft) applier() {
 
 // becomeFollower must be called with rf.mu held.
 func (rf *Raft) becomeFollower(term int) {
+	if rf.role != Follower || term > rf.currentTerm {
+		rf.debugf("becoming follower in term %d", term)
+	}
 	rf.role = Follower
 	if term > rf.currentTerm {
 		rf.currentTerm = term

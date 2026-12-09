@@ -46,4 +46,5 @@ func (rf *Raft) becomeLeader() {
 		rf.nextIndex[i] = lastIndex + 1
 	}
 	rf.matchIndex[rf.me] = lastIndex
+	rf.debugf("became leader, last log index %d", lastIndex)
 }
