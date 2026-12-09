@@ -14,14 +14,42 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
 
-	// TODO (stage 1):
-	//  1. If args.Term > currentTerm, become follower in that term.
-	//  2. Reject if args.Term < currentTerm.
-	//  3. Grant the vote if votedFor is -1 or args.CandidateID, AND the
-	//     candidate's log is at least as up to date as ours.
-	//  4. On granting: set votedFor, persist, reset lastHeard.
+	if args.Term > rf.currentTerm {
+		rf.becomeFollower(args.Term)
+	}
+
 	reply.Term = rf.currentTerm
 	reply.VoteGranted = false
+
+	if args.Term < rf.currentTerm {
+		rf.debugf("rejected vote for node %d: stale term %d", args.CandidateID, args.Term)
+		return
+	}
+	if rf.votedFor != -1 && rf.votedFor != args.CandidateID {
+		rf.debugf("rejected vote for node %d: already voted for node %d", args.CandidateID, rf.votedFor)
+		return
+	}
+	if !rf.candidateLogUpToDate(args.LastLogIndex, args.LastLogTerm) {
+		rf.debugf("rejected vote for node %d: its log is behind ours", args.CandidateID)
+		return
+	}
+
+	rf.votedFor = args.CandidateID
+	rf.persist()
+	rf.lastHeard = time.Now()
+	reply.VoteGranted = true
+	rf.debugf("granted vote to node %d", args.CandidateID)
+}
+
+// candidateLogUpToDate reports whether a candidate's log is at least as up to
+// date as ours (§5.4.1): a later last term wins; with equal last terms, the
+// longer log wins. Must be called with rf.mu held.
+func (rf *Raft) candidateLogUpToDate(lastLogIndex, lastLogTerm int) bool {
+	myIndex, myTerm := rf.lastLogInfo()
+	if lastLogTerm != myTerm {
+		return lastLogTerm > myTerm
+	}
+	return lastLogIndex >= myIndex
 }
 
 // startElection turns this node into a candidate and requests votes from all peers.

@@ -15,6 +15,7 @@ raft/
   transport_mem.go  In-memory network for tests (supports disconnects)
   transport_rpc.go  TCP transport using net/rpc
   raft_test.go      Cluster tests
+  election_test.go  Unit tests for the RequestVote handler
 kv/                 Key-value store built on Raft            (stage 5)
 cmd/node/           Runs one real node over TCP
 ```
