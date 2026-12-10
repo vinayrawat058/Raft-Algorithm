@@ -1,6 +1,9 @@
 package raft
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // newTestNode builds a node without starting its background goroutines.
 func newTestNode(term int, log []LogEntry) *Raft {
@@ -102,6 +105,110 @@ func TestRequestVoteHigherTermMakesLeaderStepDown(t *testing.T) {
 	requestVote(rf, 3, 1, 0, 0)
 	if rf.role != Follower || rf.currentTerm != 3 {
 		t.Fatalf("got role=%v term=%d, want Follower in term 3", rf.role, rf.currentTerm)
+	}
+}
+
+// fakeTransport answers RequestVote with a fixed reply, without a real network.
+type fakeTransport struct {
+	voteReply RequestVoteReply
+}
+
+func (f *fakeTransport) SendRequestVote(peer int, args *RequestVoteArgs, reply *RequestVoteReply) bool {
+	*reply = f.voteReply
+	return true
+}
+
+func (f *fakeTransport) SendAppendEntries(peer int, args *AppendEntriesArgs, reply *AppendEntriesReply) bool {
+	return false
+}
+
+func nodeState(rf *Raft) (term int, role Role, votedFor int) {
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	return rf.currentTerm, rf.role, rf.votedFor
+}
+
+// waitForRole polls until rf has the given role or the timeout expires.
+func waitForRole(rf *Raft, want Role, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, role, _ := nodeState(rf); role == want {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+func TestStartElectionWinsWithMajority(t *testing.T) {
+	rf := newTestNode(1, nil)
+	rf.transport = &fakeTransport{voteReply: RequestVoteReply{Term: 2, VoteGranted: true}}
+
+	rf.startElection()
+	if !waitForRole(rf, Leader, time.Second) {
+		t.Fatal("candidate with all votes did not become leader")
+	}
+	if term, _, votedFor := nodeState(rf); term != 2 || votedFor != 0 {
+		t.Fatalf("got term=%d votedFor=%d, want term=2 votedFor=0", term, votedFor)
+	}
+}
+
+func TestStartElectionStaysCandidateWithoutMajority(t *testing.T) {
+	rf := newTestNode(1, nil)
+	rf.transport = &fakeTransport{voteReply: RequestVoteReply{Term: 2, VoteGranted: false}}
+
+	rf.startElection()
+	time.Sleep(50 * time.Millisecond)
+	if term, role, votedFor := nodeState(rf); role != Candidate || term != 2 || votedFor != 0 {
+		t.Fatalf("got role=%v term=%d votedFor=%d, want Candidate in term 2 voting for itself", role, term, votedFor)
+	}
+}
+
+func TestStartElectionStepsDownOnHigherTerm(t *testing.T) {
+	rf := newTestNode(1, nil)
+	rf.transport = &fakeTransport{voteReply: RequestVoteReply{Term: 7, VoteGranted: false}}
+
+	rf.startElection()
+	if !waitForRole(rf, Follower, time.Second) {
+		t.Fatal("candidate did not step down after seeing a higher term")
+	}
+	if term, _, votedFor := nodeState(rf); term != 7 || votedFor != -1 {
+		t.Fatalf("got term=%d votedFor=%d, want term=7 votedFor=-1", term, votedFor)
+	}
+}
+
+func TestStartElectionSingleNodeBecomesLeader(t *testing.T) {
+	rf := newTestNode(0, nil)
+	rf.numPeers = 1
+
+	rf.startElection()
+	if _, role, _ := nodeState(rf); role != Leader {
+		t.Fatalf("single node got role=%v, want Leader", role)
+	}
+}
+
+func TestElectionNeverTwoLeadersInSameTerm(t *testing.T) {
+	c := newCluster(t, 5)
+
+	sawLeader := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		leaderOfTerm := map[int]int{}
+		for i, rf := range c.nodes {
+			term, isLeader := rf.GetState()
+			if !isLeader {
+				continue
+			}
+			sawLeader = true
+			if other, ok := leaderOfTerm[term]; ok {
+				t.Fatalf("nodes %d and %d are both leader in term %d", other, i, term)
+			}
+			leaderOfTerm[term] = i
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sawLeader {
+		t.Fatal("no leader was elected within 2 seconds")
 	}
 }
 

@@ -54,14 +54,61 @@ func (rf *Raft) candidateLogUpToDate(lastLogIndex, lastLogTerm int) bool {
 
 // startElection turns this node into a candidate and requests votes from all peers.
 func (rf *Raft) startElection() {
-	// TODO (stage 1):
-	//  1. Under the lock: currentTerm++, role = Candidate, votedFor = me,
-	//     persist, reset lastHeard and pick a new random electionTimeout.
-	//  2. Send RequestVote to every peer in its own goroutine, WITHOUT
-	//     holding the lock during the RPC.
-	//  3. On each reply: if reply.Term > currentTerm, become follower.
-	//     Ignore the reply if we are no longer a candidate in that term.
-	//  4. With votes from a majority, call rf.becomeLeader().
+	rf.mu.Lock()
+	rf.currentTerm++
+	rf.role = Candidate
+	rf.votedFor = rf.me
+	rf.persist()
+	rf.lastHeard = time.Now()
+	rf.electionTimeout = randomElectionTimeout()
+
+	term := rf.currentTerm
+	lastLogIndex, lastLogTerm := rf.lastLogInfo()
+	votes := 1
+	rf.debugf("starting election")
+	if votes > rf.numPeers/2 {
+		rf.becomeLeader()
+		rf.mu.Unlock()
+		return
+	}
+	rf.mu.Unlock()
+
+	args := RequestVoteArgs{
+		Term:         term,
+		CandidateID:  rf.me,
+		LastLogIndex: lastLogIndex,
+		LastLogTerm:  lastLogTerm,
+	}
+	for peer := range rf.numPeers {
+		if peer == rf.me {
+			continue
+		}
+		// The lock must not be held during the RPC, or nodes voting for each
+		// other at the same time would deadlock.
+		go func() {
+			var reply RequestVoteReply
+			if !rf.transport.SendRequestVote(peer, &args, &reply) {
+				return
+			}
+
+			rf.mu.Lock()
+			defer rf.mu.Unlock()
+
+			if reply.Term > rf.currentTerm {
+				rf.becomeFollower(reply.Term)
+				return
+			}
+			// The election may have ended, or a new one started, while the RPC was in flight.
+			if rf.role != Candidate || rf.currentTerm != term || !reply.VoteGranted {
+				return
+			}
+			votes++
+			rf.debugf("got vote from node %d (%d of %d)", peer, votes, rf.numPeers)
+			if votes > rf.numPeers/2 {
+				rf.becomeLeader()
+			}
+		}()
+	}
 }
 
 // becomeLeader must be called with rf.mu held.
