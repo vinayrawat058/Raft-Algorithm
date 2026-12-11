@@ -84,8 +84,6 @@ func TestNewNodeStartsAsFollower(t *testing.T) {
 }
 
 func TestInitialElection(t *testing.T) {
-	t.Skip("remove this line after implementing stage 1 (leader election)")
-
 	c := newCluster(t, 3)
 	leader := c.checkOneLeader()
 

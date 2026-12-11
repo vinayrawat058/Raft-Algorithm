@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -108,9 +109,11 @@ func TestRequestVoteHigherTermMakesLeaderStepDown(t *testing.T) {
 	}
 }
 
-// fakeTransport answers RequestVote with a fixed reply, without a real network.
+// fakeTransport answers every RPC with a fixed reply, without a real network.
 type fakeTransport struct {
-	voteReply RequestVoteReply
+	voteReply   RequestVoteReply
+	appendReply AppendEntriesReply
+	appendCalls atomic.Int32
 }
 
 func (f *fakeTransport) SendRequestVote(peer int, args *RequestVoteArgs, reply *RequestVoteReply) bool {
@@ -119,7 +122,9 @@ func (f *fakeTransport) SendRequestVote(peer int, args *RequestVoteArgs, reply *
 }
 
 func (f *fakeTransport) SendAppendEntries(peer int, args *AppendEntriesArgs, reply *AppendEntriesReply) bool {
-	return false
+	f.appendCalls.Add(1)
+	*reply = f.appendReply
+	return true
 }
 
 func nodeState(rf *Raft) (term int, role Role, votedFor int) {
