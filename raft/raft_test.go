@@ -67,6 +67,30 @@ func (c *cluster) checkOneLeader() int {
 	return -1
 }
 
+// checkNoLeader fails if any connected node believes it is the leader.
+func (c *cluster) checkNoLeader() {
+	c.t.Helper()
+	for i, rf := range c.nodes {
+		if !c.net.IsConnected(i) {
+			continue
+		}
+		if term, isLeader := rf.GetState(); isLeader {
+			c.t.Fatalf("expected no leader, but node %d is leader in term %d", i, term)
+		}
+	}
+}
+
+// countLeaders returns how many nodes, connected or not, believe they are the leader.
+func (c *cluster) countLeaders() int {
+	n := 0
+	for _, rf := range c.nodes {
+		if _, isLeader := rf.GetState(); isLeader {
+			n++
+		}
+	}
+	return n
+}
+
 func TestNewNodeStartsAsFollower(t *testing.T) {
 	rf := New(Config{
 		ID:        0,
@@ -96,8 +120,6 @@ func TestInitialElection(t *testing.T) {
 }
 
 func TestReElection(t *testing.T) {
-	t.Skip("remove this line after implementing stage 1 (leader election)")
-
 	c := newCluster(t, 3)
 	leader1 := c.checkOneLeader()
 
@@ -107,6 +129,32 @@ func TestReElection(t *testing.T) {
 		t.Fatalf("disconnected node %d is still the leader", leader1)
 	}
 
+	// The old leader must step down once it hears about the newer term.
 	c.net.SetConnected(leader1, true)
 	c.checkOneLeader()
+	if n := c.countLeaders(); n != 1 {
+		t.Fatalf("after reconnecting the old leader, %d nodes think they are leader, want 1", n)
+	}
+}
+
+func TestNoLeaderWithoutMajority(t *testing.T) {
+	c := newCluster(t, 3)
+	leader := c.checkOneLeader()
+
+	other := (leader + 1) % 3
+	c.net.SetConnected(leader, false)
+	c.net.SetConnected(other, false)
+
+	// The one remaining node cannot get 2 of 3 votes.
+	time.Sleep(2 * ElectionTimeoutMax)
+	c.checkNoLeader()
+
+	c.net.SetConnected(other, true)
+	c.checkOneLeader()
+
+	c.net.SetConnected(leader, true)
+	c.checkOneLeader()
+	if n := c.countLeaders(); n != 1 {
+		t.Fatalf("with all nodes connected, %d nodes think they are leader, want 1", n)
+	}
 }
