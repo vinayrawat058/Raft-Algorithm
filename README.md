@@ -25,7 +25,7 @@ cmd/node/              Runs one real node over TCP
 ## Stages
 
 - [x] 1. Leader election: `RequestVote`, `startElection`, heartbeats
-- [ ] 2. Log replication: `Start`, `AppendEntries`, `advanceCommitIndex`
+- [x] 2. Log replication: `Start`, `AppendEntries`, `advanceCommitIndex`
 - [ ] 3. Persistence and crash recovery
 - [ ] 4. Snapshots / log compaction
 - [ ] 5. Replicated key-value store

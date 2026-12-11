@@ -27,6 +27,12 @@ type AppendEntriesArgs struct {
 type AppendEntriesReply struct {
 	Term    int
 	Success bool
+
+	// On a log mismatch, these let the leader skip a whole conflicting term
+	// at once instead of backing up one entry per round trip (end of §5.3).
+	// ConflictTerm is -1 if the follower's log is too short.
+	ConflictTerm  int
+	ConflictIndex int
 }
 
 // Transport sends RPCs to other nodes, identified by index 0..n-1.

@@ -83,9 +83,20 @@ func (rf *Raft) Start(command any) (index int, term int, isLeader bool) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
 
-	// TODO (stage 2): if leader, append {currentTerm, command} to the log,
-	// persist, and return its index. Replication happens in the ticker.
-	return -1, rf.currentTerm, false
+	if rf.role != Leader {
+		return -1, rf.currentTerm, false
+	}
+
+	rf.log = append(rf.log, LogEntry{Term: rf.currentTerm, Command: command})
+	rf.persist()
+	index = len(rf.log) - 1
+	rf.matchIndex[rf.me] = index
+	rf.nextIndex[rf.me] = index + 1
+	rf.debugf("appended command %v at index %d", command, index)
+
+	// A single-node cluster has no replies to trigger a commit.
+	rf.advanceCommitIndex()
+	return index, rf.currentTerm, true
 }
 
 // Kill stops the node's background goroutines.
