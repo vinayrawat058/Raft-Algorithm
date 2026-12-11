@@ -48,9 +48,24 @@ func NewFilePersister(path string) *FilePersister {
 	return &FilePersister{path: path}
 }
 
+// Save writes to a temporary file and renames it over the old one, so a crash
+// mid-write leaves either the old state or the new state, never a mix.
 func (p *FilePersister) Save(state []byte) error {
 	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, state, 0o644); err != nil {
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(state); err != nil {
+		f.Close()
+		return err
+	}
+	// Raft must not reply to an RPC until its state is on disk (Figure 2).
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p.path)

@@ -8,35 +8,37 @@ import (
 )
 
 type cluster struct {
-	t     *testing.T
-	net   *Network
-	nodes []*Raft
+	t          *testing.T
+	net        *Network
+	nodes      []*Raft
+	persisters []*MemoryPersister
+	done       chan struct{}
 
 	mu       sync.Mutex
-	applied  []map[int]any // applied[node][index] = command
+	applied  []map[int]any // applied[node][index] = command, since the node last started
+	history  map[int]any   // first command applied at each index by any node, ever
+	gen      []int         // incremented on every restart, so old collectors stop recording
 	applyErr string        // first safety violation seen by a collector
 }
 
 func newCluster(t *testing.T, n int) *cluster {
 	t.Helper()
-	c := &cluster{t: t, net: NewNetwork()}
-	done := make(chan struct{})
-	for i := 0; i < n; i++ {
-		ch := make(chan ApplyMsg, 1000)
-		rf := New(Config{
-			ID:        i,
-			NumPeers:  n,
-			Transport: c.net.Transport(i),
-			Persister: NewMemoryPersister(),
-			ApplyCh:   ch,
-		})
-		c.net.Register(i, rf)
-		c.nodes = append(c.nodes, rf)
-		c.applied = append(c.applied, map[int]any{})
-		go c.collect(i, ch, done)
+	c := &cluster{
+		t:          t,
+		net:        NewNetwork(),
+		nodes:      make([]*Raft, n),
+		persisters: make([]*MemoryPersister, n),
+		done:       make(chan struct{}),
+		applied:    make([]map[int]any, n),
+		history:    map[int]any{},
+		gen:        make([]int, n),
+	}
+	for i := range n {
+		c.persisters[i] = NewMemoryPersister()
+		c.start(i)
 	}
 	t.Cleanup(func() {
-		close(done)
+		close(c.done)
 		for _, rf := range c.nodes {
 			rf.Kill()
 		}
@@ -44,26 +46,70 @@ func newCluster(t *testing.T, n int) *cluster {
 	return c
 }
 
+// start creates node i from whatever state is in its persister.
+func (c *cluster) start(i int) {
+	c.mu.Lock()
+	c.gen[i]++
+	gen := c.gen[i]
+	c.applied[i] = map[int]any{}
+	c.mu.Unlock()
+
+	ch := make(chan ApplyMsg, 1000)
+	rf := New(Config{
+		ID:        i,
+		NumPeers:  len(c.nodes),
+		Transport: c.net.Transport(i),
+		Persister: c.persisters[i],
+		ApplyCh:   ch,
+	})
+	c.nodes[i] = rf
+	c.net.Register(i, rf)
+	go c.collect(i, gen, ch)
+}
+
+// crash stops node i and disconnects it. Its saved state is copied into a new
+// persister, so anything the dead node's goroutines write afterwards is lost,
+// just like writes that never reached disk.
+func (c *cluster) crash(i int) {
+	c.nodes[i].Kill()
+	c.net.SetConnected(i, false)
+
+	state, _ := c.persisters[i].Load()
+	fresh := NewMemoryPersister()
+	fresh.Save(state)
+	c.persisters[i] = fresh
+}
+
+// restart brings node i back from its saved state and reconnects it.
+func (c *cluster) restart(i int) {
+	c.start(i)
+	c.net.SetConnected(i, true)
+}
+
 // collect records what node i applies and checks that every node applies
 // the same command at each index, in order.
-func (c *cluster) collect(i int, ch <-chan ApplyMsg, done <-chan struct{}) {
+func (c *cluster) collect(i, gen int, ch <-chan ApplyMsg) {
 	for {
 		select {
-		case <-done:
+		case <-c.done:
 			return
 		case msg := <-ch:
 			if !msg.CommandValid {
 				continue
 			}
 			c.mu.Lock()
+			if c.gen[i] != gen {
+				c.mu.Unlock()
+				return
+			}
 			if _, seen := c.applied[i][msg.CommandIndex-1]; msg.CommandIndex > 1 && !seen && c.applyErr == "" {
 				c.applyErr = fmt.Sprintf("node %d applied index %d before index %d", i, msg.CommandIndex, msg.CommandIndex-1)
 			}
-			for j := range c.applied {
-				if other, ok := c.applied[j][msg.CommandIndex]; ok && other != msg.Command && c.applyErr == "" {
-					c.applyErr = fmt.Sprintf("index %d: node %d applied %v but node %d applied %v",
-						msg.CommandIndex, i, msg.Command, j, other)
-				}
+			if first, ok := c.history[msg.CommandIndex]; !ok {
+				c.history[msg.CommandIndex] = msg.Command
+			} else if first != msg.Command && c.applyErr == "" {
+				c.applyErr = fmt.Sprintf("index %d: node %d applied %v, but %v was applied there before",
+					msg.CommandIndex, i, msg.Command, first)
 			}
 			c.applied[i][msg.CommandIndex] = msg.Command
 			c.mu.Unlock()
@@ -337,6 +383,94 @@ func TestRejoinedLeaderLogIsOverwritten(t *testing.T) {
 			t.Fatalf("index %d applied by %d nodes, want 3", index, n)
 		}
 	}
+}
+
+func TestPersistBasic(t *testing.T) {
+	c := newCluster(t, 3)
+	c.one(11, 3)
+
+	// Every node crashes and restarts.
+	for i := range 3 {
+		c.crash(i)
+	}
+	for i := range 3 {
+		c.restart(i)
+	}
+	c.one(12, 3)
+
+	// The leader crashes and restarts.
+	leader := c.checkOneLeader()
+	c.crash(leader)
+	c.restart(leader)
+	c.one(13, 3)
+
+	// A follower is down while a command commits, then restarts and catches up.
+	follower := (c.checkOneLeader() + 1) % 3
+	c.crash(follower)
+	c.one(14, 2)
+	c.restart(follower)
+	c.one(15, 3)
+}
+
+func TestPersistCommittedEntriesSurviveFullRestart(t *testing.T) {
+	c := newCluster(t, 5)
+	for i := 1; i <= 10; i++ {
+		c.one(i, 5)
+	}
+
+	for i := range 5 {
+		c.crash(i)
+	}
+	for i := range 5 {
+		c.restart(i)
+	}
+
+	// The restarted nodes re-apply their saved log from the start, and the
+	// collector fails the test if any index now holds a different command.
+	if index := c.one(11, 5); index != 11 {
+		t.Fatalf("new command got index %d, want 11 (committed entries were lost)", index)
+	}
+	for i := 1; i <= 10; i++ {
+		if n, cmd := c.nCommitted(i); n != 5 || cmd != i {
+			t.Fatalf("index %d: applied by %d nodes with command %v, want 5 nodes with %d", i, n, cmd, i)
+		}
+	}
+}
+
+func TestPersistRepeatedLeaderCrashes(t *testing.T) {
+	c := newCluster(t, 5)
+	c.one(100, 5)
+
+	for round := 1; round <= 5; round++ {
+		leader := c.checkOneLeader()
+		// Entries the leader accepts just before crashing may or may not survive.
+		c.nodes[leader].Start(1000 + round)
+		c.crash(leader)
+		c.one(100+round, 4)
+		c.restart(leader)
+	}
+	c.one(200, 5)
+}
+
+func TestPersistCrashedMajorityRecovers(t *testing.T) {
+	c := newCluster(t, 3)
+	c.one(1, 3)
+
+	leader := c.checkOneLeader()
+	f1, f2 := (leader+1)%3, (leader+2)%3
+	c.crash(f1)
+	c.crash(f2)
+
+	// With only the leader alive, nothing can commit.
+	index, _, _ := c.nodes[leader].Start(2)
+	time.Sleep(2 * ElectionTimeoutMax)
+	if n, _ := c.nCommitted(index); n > 0 {
+		t.Fatalf("index %d committed with 2 of 3 nodes down", index)
+	}
+
+	c.restart(f1)
+	c.restart(f2)
+	c.one(3, 3)
 }
 
 func TestManyCommands(t *testing.T) {

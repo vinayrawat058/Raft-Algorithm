@@ -1,6 +1,19 @@
 # goraft
 
-A from-scratch implementation of the Raft consensus algorithm in Go.
+A from-scratch implementation of the Raft consensus algorithm in Go,
+following Figure 2 of the Raft paper.
+
+## What is implemented
+
+| Feature | Paper section | Code |
+|---|---|---|
+| Node state and RPCs | §5.1, Figure 2 | `raft.go`, `rpc.go`, `types.go` |
+| Leader election with randomized timeouts and heartbeats | §5.2 | `election.go`, `replication.go` |
+| Voting only for candidates with an up-to-date log | §5.4.1 | `election.go` |
+| Log replication and repair of conflicting follower logs | §5.3 | `replication.go` |
+| Committing only current-term entries by counting replicas | §5.4.2, Figure 8 | `replication.go` |
+| Persistence of `currentTerm`, `votedFor` and the log | Figure 2 | `persist.go` |
+| Crash recovery from persisted state | §5.5 | `raft.go`, `persist.go` |
 
 ## Layout
 
@@ -8,27 +21,19 @@ A from-scratch implementation of the Raft consensus algorithm in Go.
 raft/
   types.go             Role, LogEntry, ApplyMsg
   rpc.go               RPC argument/reply types and the Transport interface
-  raft.go              Node state, constructor, ticker and applier loops
+  raft.go              Node state, Start(), ticker and applier loops
+  election.go          RequestVote handler and elections
+  replication.go       AppendEntries handler, replication and commit rule
+  persist.go           Saving/loading state in memory or on disk
   debug.go             debugf helper, enabled with RAFT_DEBUG=1
-  election.go          RequestVote handler and elections        (stage 1)
-  replication.go       AppendEntries handler and replication    (stages 1-2)
-  persist.go           Saving/loading state to memory or disk   (stage 3)
   transport_mem.go     In-memory network for tests (supports disconnects)
   transport_rpc.go     TCP transport using net/rpc
-  raft_test.go         Cluster tests (elections, failures, partitions)
+  raft_test.go         Cluster tests: elections, agreement, failures, crashes
   election_test.go     Unit tests for voting and elections
-  replication_test.go  Unit tests for AppendEntries and heartbeats
-kv/                    Key-value store built on Raft            (stage 5)
-cmd/node/              Runs one real node over TCP
+  replication_test.go  Unit tests for AppendEntries and the commit rule
+  persist_test.go      Unit tests for persistence and restarts
+cmd/node/              Runs one Raft node over TCP
 ```
-
-## Stages
-
-- [x] 1. Leader election: `RequestVote`, `startElection`, heartbeats
-- [x] 2. Log replication: `Start`, `AppendEntries`, `advanceCommitIndex`
-- [ ] 3. Persistence and crash recovery
-- [ ] 4. Snapshots / log compaction
-- [ ] 5. Replicated key-value store
 
 ## Commands
 
@@ -51,13 +56,4 @@ This implementation follows this paper, with Figure 2 as the specification.
 **Secondary:** Diego Ongaro,
 [Consensus: Bridging Theory and Practice](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf),
 PhD dissertation, Stanford University, 2014.
-Used only where the paper is brief, mainly client interaction (stage 5).
-
-| Stage | Paper section |
-|---|---|
-| Node state and RPCs | §5.1, Figure 2 |
-| 1. Leader election | §5.2, §5.4.1 |
-| 2. Log replication | §5.3, §5.4.2 |
-| 3. Persistence | Figure 2 ("Persistent state") |
-| 4. Snapshots | §7 |
-| 5. Key-value store | §8, dissertation ch. 6 |
+Background on details the paper covers only briefly.
